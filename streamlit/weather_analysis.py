@@ -44,8 +44,11 @@ if len(dates) != 2:
 start_date, end_date = (day.isoformat() for day in dates)
 
 csv_path = Path(__file__).resolve().parents[1] / "data" / "no3_weather_hourly_2024.csv"
+
 use_saved_no3 = (
-    (area_number, start_date, end_date) == (3, "2024-01-01", "2024-12-31")
+    region_id == "NO 3"
+    and start_date == "2024-01-01"
+    and end_date == "2024-12-31"
     and csv_path.is_file()
 )
 
@@ -55,8 +58,19 @@ if use_saved_no3:
     weather_hourly = weather_hourly.set_index("time").sort_index()
     st.caption("NO3 · Hourly ERA5 averages across 1,000 locations · 2024")
 else:
-    # Reuse the result when a plot control changes and Streamlit reruns the page.
-    selection = (region_id, start_date, end_date)
+    # Choose how many locations contribute to the hourly averages.
+    n_locations = st.number_input(
+        "Number of weather locations",
+        min_value=10,
+        max_value=1000,
+        value=50,
+        step=10,
+    )
+
+    st.caption("More locations provide broader coverage and take longer to download.")
+
+    # Remember a separate result for each region, interval, and location count.
+    selection = (region_id, start_date, end_date, n_locations)
     downloaded = st.session_state.setdefault("downloaded_weather", {})
 
     if selection not in downloaded:
@@ -64,11 +78,25 @@ else:
             st.stop()
 
         try:
-            with st.spinner(f"Downloading weather for {region_id}..."):
+            with st.spinner(
+                f"Loading weather for {n_locations} locations in {region_id}..."
+            ):
                 raw = download_weather(
-                    region_id, start_date, end_date, max_locations=2
+                    region_id,
+                    start_date,
+                    end_date,
+                    max_locations=n_locations,
                 )
                 raw["time"] = pd.to_datetime(raw["time"], utc=True)
+
+                actual_locations = raw["location_id"].nunique()
+                if actual_locations != n_locations:
+                    raise ValueError(
+                        f"Requested {n_locations} locations, "
+                        f"but received {actual_locations}."
+                    )
+
+                # Average across locations separately for each hour.
                 downloaded[selection] = (
                     raw.groupby("time")[["temperature_2m", "precipitation"]]
                     .mean()
@@ -79,8 +107,10 @@ else:
             st.stop()
 
     weather_hourly = downloaded[selection]
-    st.caption(f"{region_id} · {start_date} to {end_date} · 2 sampled locations")
-
+    st.caption(
+        f"{region_id} · {start_date} to {end_date} · "
+        f"{n_locations} sampled locations"
+    )
 spc_tab, lof_tab = st.tabs(["Outlier / SPC", "Anomaly / LOF"])
 
 with spc_tab:
