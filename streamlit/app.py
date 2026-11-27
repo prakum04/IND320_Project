@@ -17,31 +17,27 @@ st.sidebar.radio(
 pages = {
     "Overview": [
         st.Page("home.py", title="Home"),
+        st.Page("map_page.py", title="Regional Map"),
     ],
     "Explore data": [
-        st.Page("table.py", title="Reservoir Data"),
-        st.Page("plot.py", title="Reservoir Plots"),
+        st.Page("plot.py", title="Reservoir Statistics"),
         st.Page("entsoe.py", title="Electricity Transfers"),
-        st.Page("currency.py", title="Currency Exchange Rates"),
+        st.Page("currency.py", title="Exchange Rates"),
     ],
     "Analysis": [
-        st.Page("reservoir_analysis.py", title="Reservoir Patterns"),
+        st.Page(
+            "reservoir_analysis.py",
+            title="Reservoir Trends & Seasonality",
+        ),
         st.Page("weather_analysis.py", title="Weather Outliers"),
+        st.Page(
+            "correlation.py",
+            title="Weather–Reservoir Correlation",
+        ),
     ],
-        "Forecasting": [
+    "Forecasting": [
         st.Page("forecast.py", title="Reservoir Forecast"),
     ],
-    "Overview": [
-    st.Page("home.py", title="Home"),
-    st.Page("map_page.py", title="Regional Map"),
-    ],
-    "Analysis": [
-    st.Page("reservoir_analysis.py", title="Reservoir Patterns"),
-    st.Page("weather_analysis.py", title="Weather Outliers"),
-    st.Page("correlation.py", title="Weather–Reservoir Correlation"),
-    ],
-    
-
 }
 
 pg = st.navigation(pages, position="sidebar")

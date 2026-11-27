@@ -13,6 +13,8 @@ import requests
 
 
 
+# Earlier Matplotlib helper retained for existing notebook calls.
+# The Streamlit weather page uses plot_weather_spc below.
 def plot_precipitation_spc(weather_hourly, cutoff=30, n_std=3):
     """Return the precipitation SPC plot, flagged hours, and summary."""
     series = weather_hourly["precipitation"].sort_index()
@@ -29,7 +31,8 @@ def plot_precipitation_spc(weather_hourly, cutoff=30, n_std=3):
     variations = idct(coefficients, type=1, norm="forward")
     smooth_component = values - variations
 
-    # Estimate the centre and spread from the whole year.
+    # Estimate the centre and spread from the supplied interval.
+    # This is retrospective analysis, not a separate in-control training baseline.
     centre = stats.trim_mean(variations, proportiontocut=0.05)
     robust_sd = stats.median_abs_deviation(variations) * 1.4826
     half_width = n_std * robust_sd
@@ -65,6 +68,8 @@ def plot_precipitation_spc(weather_hourly, cutoff=30, n_std=3):
     return fig, outliers, summary
 
 
+# Earlier Matplotlib helper retained for compatibility.
+# The Streamlit weather page uses the selectable-property Plotly helper below.
 def plot_temperature_lof(weather_hourly, outlier_fraction=0.01, n_neighbors=20):
     """Plot average temperature and highlight LOF anomalies."""
     series = weather_hourly["temperature_2m"].sort_index()
@@ -134,6 +139,9 @@ def plot_temperature_lof(weather_hourly, outlier_fraction=0.01, n_neighbors=20):
 
 
 
+# Return hourly records for the stored sampling points in one region.
+# Callers explicitly request 50 locations by default in the app; this helper
+# retains its original default of two. None uses all stored coordinates.
 def download_weather(region_id, start_date, end_date, max_locations=2):
     # Look up the sampled longitude–latitude pairs.
     
@@ -141,19 +149,23 @@ def download_weather(region_id, start_date, end_date, max_locations=2):
     coordinates_path = (
     Path(__file__).resolve().parents[1] / "data" / "weather_coordinates.json"
     )
+    # The notebook generated these points inside the regional polygons and
+    # exported them as longitude/latitude coordinates for API requests.
     coordinates_by_region = json.loads(coordinates_path.read_text(encoding="utf-8"))
     coordinates = coordinates_by_region[region_id]
 
 
     
 
+    # Select a prefix of the stored sample, rather than resampling on each call.
     if max_locations is not None:
         coordinates = coordinates[:max_locations]
 
     url = "https://archive-api.open-meteo.com/v1/archive"
     tables = []
 
-    # Create a folder for this region and time interval.
+    # Persist individual downloads so interrupted multi-location requests can
+    # resume. This relative cache folder depends on the launch directory.
     folder = Path("weather_downloads") / f"{region_id}_{start_date}_{end_date}"
     folder.mkdir(parents=True, exist_ok=True)
 
@@ -161,6 +173,8 @@ def download_weather(region_id, start_date, end_date, max_locations=2):
         file_path = folder / f"location_{location_id}.csv"
 
         # Load an existing file and skip downloading this location.
+        # Files are reused as stored; incomplete source files are not refreshed
+        # automatically. Downstream helpers perform additional validation.
         if file_path.exists():
             weather_df = pd.read_csv(file_path)
             weather_df["time"] = pd.to_datetime(weather_df["time"], utc=True)
@@ -168,7 +182,8 @@ def download_weather(region_id, start_date, end_date, max_locations=2):
             print(f"Loaded saved location {location_id + 1}")
             continue
 
-        # Request hourly ERA5 temperature and precipitation.
+        # Request historical ERA5 reanalysis, not a future weather forecast.
+        # UTC gives a uniform hourly calendar without daylight-saving shifts.
         params = {
             "longitude": longitude,
             "latitude": latitude,
@@ -179,7 +194,8 @@ def download_weather(region_id, start_date, end_date, max_locations=2):
             "timezone": "UTC"
         }
 
-                # Try at most five times if the API rate limit is reached.
+        # Retry only HTTP 429 rate-limit responses, at most five attempts.
+        # Waiting happens inside this call; print messages go to the terminal.
         for attempt in range(5):
             response = requests.get(url, params=params, timeout=120)
 
@@ -211,10 +227,12 @@ def download_weather(region_id, start_date, end_date, max_locations=2):
         weather_df["latitude"] = latitude
 
         # Save each completed download before moving to the next location.
+        # Data retains one row per hour and location; callers aggregate it.
         weather_df.to_csv(file_path, index=False)
         tables.append(weather_df)
         print(f"Downloaded location {location_id + 1}/{len(coordinates)}")
 
+    # Combine all location tables while preserving location_id and coordinates.
     return pd.concat(tables, ignore_index=True)
 
 
@@ -225,6 +243,8 @@ from scipy.fft import dct, idct
 from sklearn.neighbors import LocalOutlierFactor
 
 
+# Shared input checks for the interactive SPC and LOF analyses.
+# Inputs should already be hourly regional averages with a UTC datetime index.
 def _get_weather_series(weather_hourly, property_name):
     """Validate the selected property and return its series and axis label."""
     labels = {
@@ -265,12 +285,17 @@ def plot_weather_spc(
         raise ValueError("The standard deviation multiplier must be positive.")
 
     # Separate slow changes from faster variations using the DCT.
+    # Zeroing the first coefficients removes the lowest-frequency components
+    # from the reconstructed variations; subtracting them recovers the smooth part.
     coefficients = dct(values, type=1, norm="forward")
     coefficients[:cutoff] = 0
     variations = idct(coefficients, type=1, norm="forward")
     smooth_component = values - variations
 
-    # Estimate the centre and spread robustly.
+    # Estimate centre and spread from the entire supplied interval.
+    # Trim 5% from each tail for the centre; scale MAD by 1.4826 to obtain
+    # a normal-consistent estimate of standard deviation. This remains
+    # retrospective flagging rather than a calibrated online alarm system.
     centre = stats.trim_mean(variations, proportiontocut=0.05)
     robust_sd = float(
         stats.median_abs_deviation(variations) * 1.4826
@@ -282,6 +307,8 @@ def plot_weather_spc(
             "reliably for this selection. Try a longer period."
         )
 
+    # Shift residual limits back onto the original property scale so they
+    # follow the smooth component over time.
     half_width = n_std * robust_sd
     lower = smooth_component + centre - half_width
     upper = smooth_component + centre + half_width
@@ -289,6 +316,7 @@ def plot_weather_spc(
     outlier_mask = np.abs(variations - centre) > half_width
 
     outliers = series.loc[outlier_mask].to_frame()
+    # Include the limits with each flagged value for inspection in the table.
     outliers["lower_limit"] = lower[outlier_mask]
     outliers["upper_limit"] = upper[outlier_mask]
 
@@ -363,15 +391,21 @@ def plot_weather_lof(
         raise ValueError("The neighbour count must be an integer of at least 2.")
 
     # Each hour is one observation with one weather feature.
+    # Neighbours are close in value, not necessarily close in time; date and
+    # season are not model inputs. Cap neighbours below the observation count.
+    # contamination sets the threshold; tied scores may alter the flagged share.
     model = LocalOutlierFactor(
         n_neighbors=min(n_neighbors, len(values) - 1),
         contamination=outlier_fraction,
     )
 
+    # scikit-learn expects a two-dimensional samples-by-features array.
+    # fit_predict returns -1 for flagged anomalies and +1 for other values.
     labels = model.fit_predict(values.reshape(-1, 1))
     anomaly_mask = labels == -1
 
     results = series.to_frame()
+    # Reverse scikit-learn's negative score so larger means more anomalous.
     results["lof_score"] = -model.negative_outlier_factor_
     results["is_anomaly"] = anomaly_mask
 
@@ -393,6 +427,7 @@ def plot_weather_lof(
         mode="markers",
         name="LOF anomalies",
         marker={"color": "#D97575", "size": 7},
+        # Attach the score to each flagged point's hover information.
         customdata=anomalies["lof_score"].to_numpy(),
         hovertemplate=(
             "%{x}<br>Value: %{y:.3f}"

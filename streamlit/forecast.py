@@ -2,6 +2,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
+# Keep API downloads and caching in shared helpers; this page handles the UI.
 from utils import load_reservoir_data, load_weekly_weather
 from forecast_functions import forecast_reservoir
 
@@ -25,6 +26,7 @@ except Exception as exc:
 # Reuse the global area type.
 area_type = st.session_state.get("reservoir_area_type", "EL")
 
+# Derive available regions from NVE data instead of assuming every type has five.
 numbers = sorted(
     reservoir_data.loc[
         reservoir_data["area_type"] == area_type,
@@ -49,6 +51,7 @@ area_number = st.selectbox(
     key="reservoir_area_number",
 )
 
+# Copy this region so later preparation does not modify the shared data table.
 region = (
     reservoir_data.loc[
         (reservoir_data["area_type"] == area_type)
@@ -63,6 +66,7 @@ region = (
 earliest = region["date"].min().date()
 latest = region["date"].max().date()
 
+# Reuse map/correlation dates when they fit this region; otherwise reset them.
 saved_dates = st.session_state.get("analysis_date_range")
 
 if (
@@ -84,7 +88,8 @@ if len(dates) != 2:
     st.stop()
 
 
-# Apply all model and weather settings together.
+# A form batches parameter changes into one submission, avoiding repeated downloads.
+# Region and date selectors remain outside the form to update shared state immediately.
 with st.form("forecast_settings"):
     left, right = st.columns(2)
 
@@ -111,6 +116,8 @@ with st.form("forecast_settings"):
         "from the NO3 notebook experiments."
     )
 
+    # Defaults match the simple seasonal configuration tested in the notebook.
+    # For weekly data, m=52 approximates an annual cycle.
     with st.expander("Model parameters"):
         columns = st.columns(3)
 
@@ -139,6 +146,8 @@ with st.form("forecast_settings"):
             "sq: seasonal MA", 0, 5, 0
         )
 
+    # Empty selection uses reservoir history only; selected properties become
+    # external regressors aligned with the weekly reservoir observations.
     weather_properties = st.multiselect(
         "Additional weather inputs",
         options=["temperature_2m", "precipitation"],
@@ -166,6 +175,8 @@ with st.form("forecast_settings"):
     submitted = st.form_submit_button("Generate forecast")
 
 
+# Run the expensive preparation and forecasting only after the form is submitted.
+# Results are not persisted by this page across later Streamlit reruns.
 if not submitted:
     st.stop()
 
@@ -200,6 +211,8 @@ try:
             "or missing filling values."
         )
 
+    # Mirror the helper's lag-history check before requesting weather data.
+    # Seasonal orders require observations spanning their seasonal lags.
     required_history = max(
         int(p),
         int(q),
@@ -253,6 +266,7 @@ try:
                 int(n_locations),
             )
 
+        # Pass only the requested columns; the helper aligns them by Sunday date.
         weekly_sources["weather"] = weekly_weather[
             weather_properties
         ]
@@ -264,6 +278,7 @@ try:
             training_data,
             area_type=area_type,
             area_number=area_number,
+            # The helper keeps only the final requested weeks within training_data.
             history_weeks=int(history),
             horizon=int(horizon),
             p=int(p),
@@ -277,11 +292,13 @@ try:
             weekly_sources=weekly_sources,
         )
 
+# Turn validation, download and model failures into readable page feedback.
 except Exception as exc:
     st.error(f"Forecast could not be generated: {exc}")
     st.stop()
 
 
+# Convert fractions to percentages only for display; model inputs stay unchanged.
 # Show up to one year of the history actually used for training.
 observed = training_series.tail(52) * 100
 predicted = prediction["predicted_fill"] * 100
@@ -321,6 +338,7 @@ fig.frames = [
                 y=forecast_values[:step + 1],
             )
         ],
+        # Update only the second trace (forecast); leave observed data fixed.
         traces=[1],
     )
     for step in range(len(forecast_dates))
@@ -335,6 +353,7 @@ fig.update_layout(
     xaxis_title="Date",
     yaxis_title="Filling (%)",
     hovermode="x unified",
+    # Fixed axes prevent the chart from rescaling during each animation frame.
     xaxis=dict(
         range=[observed.index[0], predicted.index[-1]],
         autorange=False,
@@ -424,6 +443,8 @@ if weather_properties:
 else:
     st.caption("Inputs: reservoir history only.")
 
+# This is a forecast review flag, not a rejection of source observations.
+# NVE can report filling above 100%; predictions are preserved for inspection.
 if details["outside_0_1"]:
     st.warning(
         "This model produced filling estimates outside 0–100%. "
@@ -436,6 +457,7 @@ table = predicted.rename("Predicted filling (%)").to_frame()
 
 st.dataframe(table.round(2), use_container_width=True)
 
+# Export the same percentage units shown in the table, including forecast dates.
 st.download_button(
     "Download forecast CSV",
     data=table.to_csv().encode("utf-8"),

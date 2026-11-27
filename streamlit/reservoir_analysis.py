@@ -1,5 +1,6 @@
 import streamlit as st
 
+# Keep the numerical analyses and Plotly figure creation in reusable helpers.
 from reservoir_functions import (
     plot_reservoir_spectrogram,
     plot_reservoir_stl,
@@ -11,11 +12,13 @@ st.title("Reservoir Patterns")
 
 def save_region():
     """Share this page's selected region with the map and forecast."""
+    # Copy the widget value into the shared key used by the other pages.
     st.session_state["reservoir_area_number"] = (
         st.session_state["_patterns_region"]
     )
 
 
+# Reuse the cached NVE download and provide feedback if loading fails.
 try:
     with st.spinner("Loading reservoir data..."):
         data = load_reservoir_data()
@@ -23,6 +26,7 @@ except Exception as exc:
     st.error(f"Reservoir data could not be loaded: {exc}")
     st.stop()
 
+# Follow the sidebar area type and obtain its available region numbers.
 area_type = st.session_state.get("reservoir_area_type", "EL")
 
 area_data = data.loc[
@@ -39,11 +43,13 @@ if not area_numbers:
 
 selected_number = st.session_state.get("reservoir_area_number")
 
+# A saved region may not be compatible with a newly selected area type.
 if selected_number not in area_numbers:
     selected_number = (
         3 if area_type == "EL" else area_numbers[0]
     )
 
+# Initialise this page's widget from the shared region before rendering it.
 st.session_state["reservoir_area_number"] = selected_number
 st.session_state["_patterns_region"] = selected_number
 
@@ -57,6 +63,7 @@ area_number = st.selectbox(
 )
 
 # Use the selected area's full history for long-term pattern analysis.
+# Copy the rows so unit conversion does not modify the shared source table.
 series = area_data.loc[
     area_data["area_number"] == area_number,
     ["date", "fill_level"],
@@ -66,6 +73,7 @@ series = area_data.loc[
 series["fill_level"] = series["fill_level"] * 100
 series = series.sort_values("date")
 
+# Make the difference from the shared map/forecast timeframe explicit.
 st.caption(
     f"Full available history: "
     f"{series['date'].min():%d %b %Y}–"
@@ -83,6 +91,9 @@ with stl_tab:
 
     columns = st.columns(2)
 
+    # These are smoother lengths, not the seasonal period itself.
+    # Odd starting values and step=2 guide the user toward valid settings;
+    # the helper validates manually entered values before fitting STL.
     seasonal = columns[0].number_input(
         "Seasonal smoother",
         min_value=3,
@@ -97,6 +108,7 @@ with stl_tab:
         step=2,
     )
 
+    # Robust fitting reduces the influence of unusually large residuals.
     robust = st.checkbox("Robust STL", value=True)
 
     try:
@@ -121,6 +133,7 @@ with stl_tab:
             "'pp' means percentage points."
         )
 
+    # Show validation errors from the helper as readable page feedback.
     except ValueError as exc:
         st.warning(str(exc))
 
@@ -132,6 +145,8 @@ with spectrogram_tab:
 
     columns = st.columns(2)
 
+    # A longer window improves frequency resolution but gives less precise
+    # timing of changes. The default 156 observations spans about three years.
     window = columns[0].number_input(
         "Window length (weeks)",
         min_value=2,
@@ -139,6 +154,8 @@ with spectrogram_tab:
         step=1,
     )
 
+    # Overlapping windows reuse observations to show changes more continuously.
+    # The helper checks that overlap is smaller than the window length.
     overlap = columns[1].number_input(
         "Window overlap (weeks)",
         min_value=0,
@@ -159,6 +176,7 @@ with spectrogram_tab:
             key="reservoir_spectrogram_chart",
         )
 
+        # Explain the frequency and relative-power scales next to the heatmap.
         st.caption(
             "One cycle per 52 weeks represents an approximately annual "
             "pattern. Pale yellow indicates stronger power, while dark "

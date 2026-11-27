@@ -6,6 +6,8 @@ from scipy.signal import spectrogram
 from statsmodels.tsa.seasonal import STL
 
 
+# Both analyses expect one region at a time, already converted to percentages
+# by the caller. This helper validates dates and values without changing units.
 def _weekly_reservoir_series(reservoir_df):
     """Prepare a regular weekly series without filling missing values."""
     data = reservoir_df[["date", "fill_level"]].copy()
@@ -18,12 +20,14 @@ def _weekly_reservoir_series(reservoir_df):
     if data.empty:
         raise ValueError("No reservoir observations are available.")
 
+    # Duplicate dates could indicate multiple regions or repeated source rows.
     if data["date"].duplicated().any():
         raise ValueError("Duplicate reservoir dates were found.")
 
     if not data["date"].dt.dayofweek.eq(6).all():
         raise ValueError("Expected weekly observations labelled on Sundays.")
 
+    # Expose any missing Sunday as NaN instead of compressing the timeline.
     series = data.set_index("date")["fill_level"].asfreq("W-SUN")
 
     if not np.isfinite(series.to_numpy()).all():
@@ -43,11 +47,14 @@ def plot_reservoir_stl(
     """Return an interactive STL decomposition of weekly filling percentages."""
     series = _weekly_reservoir_series(reservoir_df)
 
+    # Require at least two approximate annual cycles for this analysis.
     if len(series) < 104:
         raise ValueError(
             "Use at least two years of weekly data for this annual decomposition."
         )
 
+    # STL uses odd smoother lengths. These control smoothing, while period=52
+    # below separately defines the length of the repeating seasonal cycle.
     if seasonal_smoother < 3 or seasonal_smoother % 2 == 0:
         raise ValueError("Seasonal smoother must be odd and at least 3.")
 
@@ -55,6 +62,7 @@ def plot_reservoir_stl(
         raise ValueError("Trend smoother must be odd and greater than 52.")
 
     # Approximate annual seasonality with a 52-week cycle.
+    # Robust fitting reduces the influence of unusually large residuals.
     result = STL(
         series,
         period=52,
@@ -63,6 +71,8 @@ def plot_reservoir_stl(
         robust=robust,
     ).fit()
 
+    # Shared dates make it easier to compare observed filling with its
+    # additive components: observed = trend + seasonal + residual.
     fig = make_subplots(
         rows=4,
         cols=1,
@@ -83,6 +93,7 @@ def plot_reservoir_stl(
         (result.resid, "Residuals", "#D6A85F"),
     ]
 
+    # Draw the first three components as lines and residuals as small markers.
     for row, (values, name, colour) in enumerate(components, start=1):
         fig.add_trace(
             go.Scatter(
@@ -101,6 +112,7 @@ def plot_reservoir_stl(
             col=1,
         )
 
+    # Zero reference lines clarify positive and negative additive deviations.
     for row in (3, 4):
         fig.add_hline(
             y=0,
@@ -110,6 +122,8 @@ def plot_reservoir_stl(
             col=1,
         )
 
+    # Observed and trend values are filling percentages; additive seasonal
+    # and residual effects are measured in percentage points (pp).
     fig.update_yaxes(title_text="Filling (%)", row=1, col=1)
     fig.update_yaxes(title_text="Trend (%)", row=2, col=1)
     fig.update_yaxes(title_text="Seasonal (pp)", row=3, col=1)
@@ -123,6 +137,7 @@ def plot_reservoir_stl(
         showlegend=False,
     )
 
+    # Return the figure so either a notebook or Streamlit can display it.
     return fig
 
 
@@ -145,6 +160,9 @@ def plot_reservoir_spectrogram(
         )
 
     # One observation per week gives frequencies in cycles per week.
+    # The Hann window tapers segment edges; constant detrending removes each
+    # segment's mean. PSD mode estimates how power is distributed by frequency.
+    # Adjacent segments advance by window_length - window_overlap weeks.
     frequencies, times, power = spectrogram(
         series.to_numpy(),
         fs=1.0,
@@ -158,18 +176,24 @@ def plot_reservoir_spectrogram(
 
     maximum_power = float(power.max())
 
+    # Avoid division by effectively zero power for a constant or tiny signal.
     if maximum_power <= np.finfo(float).tiny:
         raise ValueError(
             "The selected series has no measurable spectral power."
         )
 
-    # Each column represents a window centred on this date.
+    # SciPy returns segment-centre times in weeks because fs=1/week.
+    # Convert elapsed weeks to days to construct calendar date labels.
     dates = series.index[0] + pd.to_timedelta(times * 7, unit="D")
 
+    # Normalise across the entire analysis: the strongest bin becomes 0 dB.
+    # Floor the ratio before log10 to prevent log(0); these are relative,
+    # rather than absolute, power values.
     relative_power = power / maximum_power
     power_db = 10 * np.log10(np.maximum(relative_power, 1e-12))
 
-    # Express frequencies as cycles per 52 weeks.
+    # Express frequencies as cycles per 52 weeks and show slower cycles.
+    # One cycle on this scale corresponds to an approximately annual pattern.
     cycles = frequencies * 52
     visible = cycles <= 6
 
@@ -184,6 +208,7 @@ def plot_reservoir_spectrogram(
                 [0.7, "#A9CCE3"],
                 [1.0, "#F2DDA4"],
             ],
+            # Values below -80 dB share the darkest displayed colour.
             zmin=-80,
             zmax=0,
             colorbar={
@@ -198,6 +223,7 @@ def plot_reservoir_spectrogram(
         )
     )
 
+    # Mark the annual frequency as a reference rather than an inferred peak.
     fig.add_hline(
         y=1,
         line_dash="dash",

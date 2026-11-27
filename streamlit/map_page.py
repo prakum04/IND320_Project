@@ -8,6 +8,7 @@ from branca.colormap import LinearColormap
 from shapely.geometry import Point, shape
 from streamlit_folium import st_folium
 
+# The helper downloads and caches regional weather summaries.
 from utils import load_map_weather
 
 st.title("Regional Map")
@@ -17,6 +18,7 @@ st.write(
 )
 
 
+# Boundary files are local and change infrequently, so cache their parsed JSON.
 @st.cache_data
 def load_boundaries(area_type):
     """Load boundaries exported from the notebook."""
@@ -26,6 +28,7 @@ def load_boundaries(area_type):
         "NO": "national_area.geojson",
     }
 
+    # Resolve paths relative to this file, independent of the launch directory.
     path = (
         Path(__file__).resolve().parents[1]
         / "data"
@@ -41,6 +44,7 @@ def save_map_dates():
     )
 
 
+# Read the global sidebar selection and choose its matching polygon layer.
 area_type = st.session_state.get("reservoir_area_type", "EL")
 boundaries = load_boundaries(area_type)
 features = boundaries["features"]
@@ -50,6 +54,7 @@ valid_numbers = [
     for feature in features
 ]
 
+# Reset an incompatible saved region when the area type changes.
 if st.session_state.get("reservoir_area_number") not in valid_numbers:
     st.session_state["reservoir_area_number"] = (
         3 if area_type == "EL" else valid_numbers[0]
@@ -58,6 +63,7 @@ if st.session_state.get("reservoir_area_number") not in valid_numbers:
 selected_number = st.session_state["reservoir_area_number"]
 
 # Use a separate widget key while keeping a shared date range.
+# The callback copies edits into the persistent key used by other pages.
 if "analysis_date_range" not in st.session_state:
     st.session_state["analysis_date_range"] = (
         pd.Timestamp("2024-01-01").date(),
@@ -76,6 +82,7 @@ st.caption(
     "These dates are shared with the forecast training date range."
 )
 
+# Wait until the user has selected both endpoints before requesting weather.
 if len(dates) != 2:
     st.info("Select both a start date and an end date.")
     st.stop()
@@ -94,6 +101,7 @@ options = [region_label]
 if area_type != "NO":
     options += ["Average temperature", "Total precipitation"]
 
+# A separate key per area type accommodates the different available options.
 colour_by = st.selectbox(
     "Colour regions by",
     options,
@@ -119,6 +127,8 @@ if weather_mode:
         "Longer periods take more time."
     )
 
+    # Identify the download settings so stale summaries are not displayed.
+    # The weather property is omitted because each summary contains both.
     selection = (
         area_type,
         start_date,
@@ -126,7 +136,8 @@ if weather_mode:
         n_locations,
     )
 
-    # Keep the completed summaries when clicking or changing colours.
+    # Keep completed summaries when clicking or changing weather properties.
+    # Downloading starts only when the user presses this button.
     if st.button("Load weather colours"):
         loaded = {}
         errors = {}
@@ -137,10 +148,12 @@ if weather_mode:
             number = int(properties["area_number"])
             name = properties["area_name"]
 
+            # Convert boundary labels into the weather loader's identifiers.
             region_id = (
                 f"NO {number}" if area_type == "EL" else name
             )
 
+            # A failed region does not prevent other regions from loading.
             try:
                 with st.spinner(f"Loading weather for {name}..."):
                     loaded[number] = load_map_weather(
@@ -152,6 +165,7 @@ if weather_mode:
             except Exception as exc:
                 errors[number] = f"{name}: {exc}"
 
+            # Report completed regions, including any that returned an error.
             progress.progress((index + 1) / len(features))
 
         progress.empty()
@@ -179,20 +193,23 @@ if weather_mode:
             f"{n_locations} sampled locations per region"
         )
 
-# Define categorical region colours.
-palette = [
-    "#A9CCE3",
-    "#A8C3B0",
-    "#D9C5E8",
-    "#F0D5AB",
-    "#E7BABA",
-]
 
+# Distinct colours distinguish neighbouring regions in categorical mode.
+palette = [
+    "#4477AA",  # Blue
+    "#228833",  # Green
+    "#CCBB44",  # Mustard
+    "#AA3377",  # Purple
+    "#EE6677",  # Coral
+]
+# Sorting region numbers makes colour assignment independent of feature order.
 region_colours = {
     number: palette[index % len(palette)]
     for index, number in enumerate(sorted(valid_numbers))
 }
 
+# Numeric weather colouring uses a continuous scale, unlike region identity.
+# These variables affect the displayed map only when weather_mode is active.
 property_name = (
     "temperature_2m"
     if colour_by == "Average temperature"
@@ -208,6 +225,7 @@ if weather_mode and weather_values:
         for summary in weather_values.values()
     ]
 
+    # Each loaded selection uses its own observed minimum and maximum.
     lower, upper = min(values), max(values)
 
     # A colour scale needs a non-zero range.
@@ -228,7 +246,7 @@ if weather_mode and weather_values:
         caption=f"{colour_by} ({unit})",
     )
 
-# Add the displayed value to each region's tooltip.
+# Add readable values to tooltips without changing polygon geometry.
 for feature in features:
     properties = feature["properties"]
     number = int(properties["area_number"])
@@ -251,6 +269,7 @@ def region_style(feature):
 
     if weather_mode:
         summary = weather_values.get(number)
+        # Grey marks unavailable data instead of suggesting a numeric value.
         fill_colour = (
             colour_scale(summary[property_name])
             if summary is not None and colour_scale is not None
@@ -259,6 +278,8 @@ def region_style(feature):
     else:
         fill_colour = region_colours[number]
 
+    # Transparent fills retain basemap detail; a thicker, darker border
+    # highlights the selected region in both colouring modes.
     return {
         "fillColor": fill_colour,
         "fillOpacity": 0.55,
@@ -273,6 +294,7 @@ region_map = folium.Map(
     tiles="OpenStreetMap",
 )
 
+# Render the notebook's longitude/latitude GeoJSON as an interactive overlay.
 layer = folium.GeoJson(
     boundaries,
     name="Regions",
@@ -283,11 +305,13 @@ layer = folium.GeoJson(
     ),
 ).add_to(region_map)
 
+# Fit the viewport to the current area's boundaries rather than fixed bounds.
 region_map.fit_bounds(layer.get_bounds())
 
 if colour_scale is not None:
     colour_scale.add_to(region_map)
 
+# Request click coordinates from the embedded Folium component.
 map_data = st_folium(
     region_map,
     height=550,
@@ -305,12 +329,17 @@ if clicked:
         clicked["lng"],
     )
 
+    # Folium may return the same last click on later reruns. Handle it once
+    # to avoid repeatedly overwriting a selection made on another page.
     if st.session_state.get("last_processed_map_click") != click_signature:
         st.session_state["last_processed_map_click"] = click_signature
 
+        # Shapely uses x/y (longitude/latitude), unlike Folium's lat/lng fields.
         point = Point(clicked["lng"], clicked["lat"])
 
         for feature in features:
+            # covers includes polygon boundaries as well as their interiors.
+            # If a shared border matches two areas, the first match is selected.
             if shape(feature["geometry"]).covers(point):
                 clicked_number = int(
                     feature["properties"]["area_number"]
@@ -318,10 +347,12 @@ if clicked:
 
                 if clicked_number != selected_number:
                     st.session_state["reservoir_area_number"] = clicked_number
+                    # Rebuild the map immediately with the updated outline.
                     st.rerun()
 
                 break
 
+# Identify the selected polygon for the confirmation shown below the map.
 selected_feature = next(
     feature
     for feature in features
@@ -341,20 +372,15 @@ if weather_mode:
         "period total after averaging hourly values across locations."
     )
 else:
+    # This string is retained from the earlier legend implementation;
+    # no legend is rendered because it is not passed to a display function.
     legend = " · ".join(
         f"{feature['properties']['area_name']}: "
         f"{region_colours[int(feature['properties']['area_number'])]}"
         for feature in features
     )
-    with st.expander("Region colour key"):
-        for feature in features:
-            properties = feature["properties"]
-            number = int(properties["area_number"])
-            st.markdown(
-                f"**{properties['area_name']}** — "
-                f"`{region_colours[number]}`"
-            )
 
+# The forecast page reads the region and dates from shared session state.
 st.page_link(
     "forecast.py",
     label="Open forecast for the selected region",

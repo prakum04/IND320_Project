@@ -4,10 +4,12 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
+# Reuse the shared API loader and its cache across reservoir pages.
 from utils import load_reservoir_data
 
 st.title("Reservoir Statistics — NVE")
 
+# Show loading feedback and stop cleanly if the data cannot be retrieved.
 try:
     with st.spinner("Loading reservoir data..."):
         df = load_reservoir_data()
@@ -25,6 +27,7 @@ df = df.rename(columns={
     "endring_fyllingsgrad": "change_in_fill_level",
 })
 
+# Follow the sidebar area type, but compare all its regions on this page.
 area = st.session_state.get("reservoir_area_type", "EL")
 
 df = df.loc[
@@ -36,9 +39,12 @@ if df.empty:
     st.stop()
 
 # This overview has a local date control for comparing regions.
+# Its dates do not change the shared map, correlation or forecast timeframe.
 min_date = df["date"].min().date()
 max_date = df["date"].max().date()
 
+# Default to the latest year, bounded by the available data.
+# Each area type has its own widget key and remembers its local selection.
 start_date, end_date = st.slider(
     "Select date interval",
     min_value=min_date,
@@ -59,6 +65,7 @@ if df.empty:
     st.warning("No data available for this selection.")
     st.stop()
 
+# Separate source column names from the readable labels used in the UI.
 labels = {
     "fill_level": "Filling level (%)",
     "capacity_TWh": "Capacity (TWh)",
@@ -67,7 +74,8 @@ labels = {
     "change_in_fill_level": "Change (percentage points)",
 }
 
-# Only offer measurements present in the downloaded dataset.
+# Only offer measurements present in the downloaded dataset that contain
+# at least one value pandas can interpret as numeric in the selected period.
 available = [
     name
     for name in labels
@@ -85,12 +93,15 @@ column = st.selectbox(
     format_func=lambda name: labels[name],
 )
 
-# Convert fractions to percentages for display.
+# Prepare a separate plotting table so the source-value table stays unchanged.
+# Unparseable measurements become NaN and are excluded from the chart below.
 plot_data = df.copy()
 plot_data[column] = pd.to_numeric(
     plot_data[column], errors="coerce"
 )
 
+# Filling fractions become percentages; differences become percentage points.
+# Energy and capacity are already in TWh and require no conversion.
 if column in {
     "fill_level",
     "fill_level_previous_week",
@@ -104,6 +115,7 @@ if plot_data.empty:
     st.warning("No valid values are available for this measurement.")
     st.stop()
 
+# Apply a consistent sequence of distinct colours to the sorted region groups.
 colours = [
     "#7AA6C2",
     "#80AB98",
@@ -114,9 +126,11 @@ colours = [
 
 fig = go.Figure()
 
+# One trace per region lets users compare or hide individual region lines.
 for index, (number, group) in enumerate(
     plot_data.groupby("area_number", sort=True)
 ):
+    # Keep line segments in chronological order even if input rows are unsorted.
     group = group.sort_values("date")
 
     fig.add_trace(go.Scatter(
@@ -134,6 +148,7 @@ for index, (number, group) in enumerate(
         ),
     ))
 
+# A percentage-point change is distinct from a filling percentage.
 unit = (
     "Percentage points"
     if column == "change_in_fill_level"
@@ -142,6 +157,8 @@ unit = (
     else "TWh"
 )
 
+# Unified hovering supports comparing regions at a common observation date.
+# Leave room below the chart for the horizontal region legend.
 fig.update_layout(
     title=f"{labels[column]} — {area}",
     xaxis_title="Date",
@@ -156,6 +173,7 @@ fig.update_layout(
     margin={"b": 100},
 )
 
+# Mark zero when plotting changes to distinguish increases from decreases.
 if column == "change_in_fill_level":
     fig.add_hline(
         y=0,
@@ -174,6 +192,8 @@ st.caption(
     "and click a legend entry to hide or show a region."
 )
 
+# Offer the filtered source rows for inspection without applying chart-only
+# unit conversions to the table.
 with st.expander("View filtered data"):
     st.caption(
         "The table contains source values; filling fractions are "
@@ -185,6 +205,7 @@ with st.expander("View filtered data"):
         use_container_width=True,
     )
 
+# Explain that changing the date control filters the cached data locally.
 with st.expander("About the data"):
     st.write(
         "Source: NVE Magasinstatistikk API. "
