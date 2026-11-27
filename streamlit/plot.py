@@ -1,48 +1,41 @@
+from datetime import timedelta
 
-import streamlit as st
 import pandas as pd
-import matplotlib.pyplot as plt
-import requests
+import plotly.graph_objects as go
+import streamlit as st
 
-# Download reservoir data from NVE API
-API_URL = "https://biapi.nve.no/magasinstatistikk/api/Magasinstatistikk/HentOffentligData"
-
-@st.cache_data(ttl=3600)
-def load_data():
-    response = requests.get(API_URL, timeout=60)
-    response.raise_for_status()
-
-    df = pd.DataFrame(response.json()).rename(columns={
-        "dato_Id": "date",
-        "omrType": "area_type",
-        "omrnr": "area_number",
-        "iso_aar": "year",
-        "iso_uke": "week",
-        "fyllingsgrad": "fill_level",
-        "kapasitet_TWh": "capacity_TWh",
-        "fylling_TWh": "stored_energy_TWh",
-        "neste_Publiseringsdato": "next_publication_date",
-        "fyllingsgrad_forrige_uke": "fill_level_previous_week",
-        "endring_fyllingsgrad": "change_in_fill_level"
-    })
-
-    df["date"] = pd.to_datetime(df["date"], errors="coerce")
-    return df.dropna(subset=["date"]).sort_values("date")
-
+from utils import load_reservoir_data
 
 st.title("Reservoir Statistics — NVE")
 
 try:
-    df = load_data()
-except requests.RequestException as e:
-    st.error(f"Could not download NVE data: {e}")
+    with st.spinner("Loading reservoir data..."):
+        df = load_reservoir_data()
+except Exception as exc:
+    st.error(f"Could not load NVE data: {exc}")
     st.stop()
 
 if df.empty:
     st.warning("No reservoir data available.")
     st.stop()
 
-# Select date interval
+# Rename additional fields retained by the shared loader.
+df = df.rename(columns={
+    "fyllingsgrad_forrige_uke": "fill_level_previous_week",
+    "endring_fyllingsgrad": "change_in_fill_level",
+})
+
+area = st.session_state.get("reservoir_area_type", "EL")
+
+df = df.loc[
+    df["area_type"].astype(str).str.upper() == area
+].copy()
+
+if df.empty:
+    st.warning(f"No reservoir data available for {area}.")
+    st.stop()
+
+# This overview has a local date control for comparing regions.
 min_date = df["date"].min().date()
 max_date = df["date"].max().date()
 
@@ -50,68 +43,151 @@ start_date, end_date = st.slider(
     "Select date interval",
     min_value=min_date,
     max_value=max_date,
-    value=(max(min_date, max_date - pd.Timedelta(days=365)), max_date),
-    format="YYYY-MM-DD"
+    value=(
+        max(min_date, max_date - timedelta(days=365)),
+        max_date,
+    ),
+    format="YYYY-MM-DD",
+    key=f"reservoir_plot_dates_{area}",
 )
 
-# Filter downloaded data by date and area type
-df = df[df["date"].dt.date.between(start_date, end_date)]
-
-area = st.session_state["reservoir_area_type"]
-
-df = df[df["area_type"].astype(str).str.upper() == area]
+df = df.loc[
+    df["date"].dt.date.between(start_date, end_date)
+].copy()
 
 if df.empty:
     st.warning("No data available for this selection.")
     st.stop()
 
-# Select measurement
 labels = {
     "fill_level": "Filling level (%)",
     "capacity_TWh": "Capacity (TWh)",
     "stored_energy_TWh": "Stored energy (TWh)",
     "fill_level_previous_week": "Previous week (%)",
-    "change_in_fill_level": "Change (percentage points)"
+    "change_in_fill_level": "Change (percentage points)",
 }
+
+# Only offer measurements present in the downloaded dataset.
+available = [
+    name
+    for name in labels
+    if name in df.columns
+    and pd.to_numeric(df[name], errors="coerce").notna().any()
+]
+
+if not available:
+    st.warning("No supported measurements are available.")
+    st.stop()
 
 column = st.selectbox(
     "Select measurement",
-    list(labels),
-    format_func=lambda x: labels[x]
+    available,
+    format_func=lambda name: labels[name],
 )
 
-# Plot a separate line for each area number
-fig, ax = plt.subplots(figsize=(11, 5))
+# Convert fractions to percentages for display.
+plot_data = df.copy()
+plot_data[column] = pd.to_numeric(
+    plot_data[column], errors="coerce"
+)
 
-for number, group in df.groupby("area_number"):
-    values = pd.to_numeric(group[column], errors="coerce")
+if column in {
+    "fill_level",
+    "fill_level_previous_week",
+    "change_in_fill_level",
+}:
+    plot_data[column] *= 100
 
-    if column in ["fill_level", "fill_level_previous_week", "change_in_fill_level"]:
-        values = values * 100
+plot_data = plot_data.dropna(subset=[column])
 
-    ax.plot(group["date"], values, label=f"Area {number}")
+if plot_data.empty:
+    st.warning("No valid values are available for this measurement.")
+    st.stop()
 
-ax.set(
+colours = [
+    "#7AA6C2",
+    "#80AB98",
+    "#B5A0CF",
+    "#D6A85F",
+    "#D97575",
+]
+
+fig = go.Figure()
+
+for index, (number, group) in enumerate(
+    plot_data.groupby("area_number", sort=True)
+):
+    group = group.sort_values("date")
+
+    fig.add_trace(go.Scatter(
+        x=group["date"],
+        y=group[column],
+        mode="lines",
+        name=f"Area {int(number)}",
+        line={
+            "color": colours[index % len(colours)],
+            "width": 2,
+        },
+        hovertemplate=(
+            "%{x|%d %b %Y}<br>"
+            "%{y:.2f}<extra>%{fullData.name}</extra>"
+        ),
+    ))
+
+unit = (
+    "Percentage points"
+    if column == "change_in_fill_level"
+    else "%"
+    if column in {"fill_level", "fill_level_previous_week"}
+    else "TWh"
+)
+
+fig.update_layout(
     title=f"{labels[column]} — {area}",
-    xlabel="Date",
-    ylabel="Percentage points" if column == "change_in_fill_level"
-           else "%" if column in ["fill_level", "fill_level_previous_week"]
-           else "TWh"
+    xaxis_title="Date",
+    yaxis_title=unit,
+    hovermode="x unified",
+    height=500,
+    legend={
+        "title": {"text": "Area number"},
+        "orientation": "h",
+        "y": -0.2,
+    },
+    margin={"b": 100},
 )
-ax.legend(title="Area number")
-ax.grid(alpha=0.3)
-fig.autofmt_xdate()
-st.pyplot(fig)
-plt.close(fig)
 
-# Display data and source information
+if column == "change_in_fill_level":
+    fig.add_hline(
+        y=0,
+        line_dash="dash",
+        line_color="grey",
+    )
+
+st.plotly_chart(
+    fig,
+    use_container_width=True,
+    key="reservoir_overview_chart",
+)
+
+st.caption(
+    "Hover to compare regions. Drag to zoom, double-click to reset, "
+    "and click a legend entry to hide or show a region."
+)
+
 with st.expander("View filtered data"):
-    st.dataframe(df, hide_index=True, use_container_width=True)
+    st.caption(
+        "The table contains source values; filling fractions are "
+        "converted to percentages in the chart."
+    )
+    st.dataframe(
+        df,
+        hide_index=True,
+        use_container_width=True,
+    )
 
 with st.expander("About the data"):
     st.write(
         "Source: NVE Magasinstatistikk API. "
-        "The API endpoint does not accept date parameters, "
-        "so the full dataset is downloaded and cached before "
-        "the selected date interval is applied."
+        "The shared loader downloads and caches the full dataset "
+        "for one hour. This page then filters by area type and dates."
     )

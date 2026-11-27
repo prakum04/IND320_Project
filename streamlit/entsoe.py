@@ -64,11 +64,18 @@ with left:
     )
 
     fig_pie = px.pie(
-        pie_data,
-        names="direction",
-        values="total_mwh",
-        title=f"{connection} — {year}"
-    )
+    pie_data,
+    names="direction",
+    values="total_mwh",
+    color="direction",
+    title=f"{connection} — {year}",
+    color_discrete_map={
+        "IN": "#7AA6C2",
+        "OUT": "#80AB98",
+    },
+)
+
+   
 
     st.plotly_chart(fig_pie, use_container_width=True)
 
@@ -109,8 +116,12 @@ with right:
             labels={
                 "date": "Date",
                 "total_mwh": "Electricity transferred (MWh)",
-                "direction": "Direction"
-            }
+                "direction": "Direction",
+            },
+            color_discrete_map={
+                "IN": "#7AA6C2",
+                "OUT": "#80AB98",
+            },
         )
 
         st.plotly_chart(fig_line, use_container_width=True)

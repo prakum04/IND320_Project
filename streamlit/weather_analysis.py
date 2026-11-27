@@ -1,19 +1,19 @@
 from pathlib import Path
 
-import matplotlib.pyplot as plt
 import pandas as pd
 import streamlit as st
 
 from weather_functions import (
     download_weather,
-    plot_precipitation_spc,
-    plot_temperature_lof,
+    plot_weather_spc,
+    plot_weather_lof,
 )
 
 st.title("Weather Analysis")
 
 
-area_type = st.session_state["reservoir_area_type"]
+area_type = st.session_state.get("reservoir_area_type", "EL")
+
 area_numbers = {"EL": [1, 2, 3, 4, 5], "NO": [0], "VASS": [1, 2, 3]}
 numbers = area_numbers[area_type]
 area_number = st.selectbox(
@@ -111,34 +111,129 @@ else:
         f"{region_id} · {start_date} to {end_date} · "
         f"{n_locations} sampled locations"
     )
+
+
+
+
+
+property_labels = {
+    "temperature_2m": "Temperature",
+    "precipitation": "Precipitation",
+}
+
 spc_tab, lof_tab = st.tabs(["Outlier / SPC", "Anomaly / LOF"])
 
 with spc_tab:
-    max_cutoff = len(weather_hourly) - 1
-    cutoff = st.number_input(
-        "DCT cut-off",
-        min_value=1,
-        max_value=max_cutoff,
-        value=min(30, max_cutoff),
+    spc_property = st.selectbox(
+        "Weather property",
+        options=list(property_labels),
+        index=0,
+        format_func=lambda name: property_labels[name],
+        key="spc_weather_property",
     )
 
-    n_std = st.number_input(
-    "Standard deviation multiplier", min_value=0.1, value=3.0
-    )
+    if len(weather_hourly) < 3:
+        st.info("Select a period containing at least three observations.")
+    else:
+        max_cutoff = len(weather_hourly) - 1
 
-    fig, outliers, summary = plot_precipitation_spc(weather_hourly, cutoff, n_std)
-    st.pyplot(fig)
-    plt.close(fig)
-    st.dataframe(pd.Series(summary, name="Value").to_frame())
-    st.dataframe(outliers.head(10))
+        cutoff = st.number_input(
+            "DCT cut-off",
+            min_value=1,
+            max_value=max_cutoff,
+            value=min(30, max_cutoff),
+        )
+
+        n_std = st.number_input(
+            "Standard deviation multiplier",
+            min_value=0.1,
+            value=3.0,
+        )
+
+        try:
+            fig, outliers, summary = plot_weather_spc(
+                weather_hourly,
+                property_name=spc_property,
+                cutoff=int(cutoff),
+                n_std=n_std,
+            )
+
+            st.plotly_chart(
+                fig,
+                use_container_width=True,
+                key="weather_spc_chart",
+            )
+
+            st.dataframe(
+                pd.Series(summary, name="Value").to_frame()
+            )
+
+            st.caption(
+                "Red points exceed the estimated SPC limits. "
+                "They are unusual under this method, "
+                "but are not necessarily measurement errors."
+            )
+
+            with st.expander("Show flagged observations"):
+                st.dataframe(outliers)
+
+        except ValueError as exc:
+            st.error(str(exc))
 
 with lof_tab:
-    percentage = st.number_input("Outlier percentage", min_value=0.1, max_value=50.0, value=1.0)
-
-    fig, anomalies, summary = plot_temperature_lof(
-        weather_hourly, outlier_fraction=percentage / 100
+    lof_property = st.selectbox(
+        "Weather property",
+        options=list(property_labels),
+        index=0,
+        format_func=lambda name: property_labels[name],
+        key="lof_weather_property",
     )
-    st.pyplot(fig)
-    plt.close(fig)
-    st.dataframe(pd.Series(summary, name="Value").to_frame())
-    st.dataframe(anomalies.sort_values("lof_score", ascending=False).head(10))
+
+    percentage = st.number_input(
+        "Requested anomaly percentage",
+        min_value=0.1,
+        max_value=50.0,
+        value=1.0,
+    )
+
+    n_neighbors = st.number_input(
+        "Number of neighbours",
+        min_value=2,
+        max_value=100,
+        value=20,
+        step=1,
+    )
+
+    try:
+        fig, anomalies, summary = plot_weather_lof(
+            weather_hourly,
+            property_name=lof_property,
+            outlier_fraction=percentage / 100,
+            n_neighbors=int(n_neighbors),
+        )
+
+        st.plotly_chart(
+            fig,
+            use_container_width=True,
+            key="weather_lof_chart",
+        )
+
+        st.dataframe(
+            pd.Series(summary, name="Value").to_frame()
+        )
+
+        st.caption(
+            "LOF compares weather values with nearby values in the "
+            "selected property's distribution. It does not use time "
+            "or season as features. The requested percentage sets "
+            "the detection threshold; tied scores can affect the "
+            "actual percentage flagged."
+        )
+
+        with st.expander("Show anomalies ranked by LOF score"):
+            st.dataframe(
+                anomalies.sort_values("lof_score", ascending=False)
+            )
+
+    except ValueError as exc:
+        st.error(str(exc))

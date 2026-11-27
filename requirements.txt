@@ -11,3 +11,8 @@ cassandra-driver
 statsmodels
 scipy
 river
+folium
+streamlit-folium
+shapely
+numpy
+geopandas
